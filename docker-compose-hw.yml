@@ -1,0 +1,15 @@
+services:
+  hpc:
+    container_name: l0-update-hpc-host
+    environment:
+      - TPM2TOOLS_TCTI=spi-ltt2go # swtpm:host=10.0.0.20,port=2321 #spi-ltt2go
+      - TSS2_LOG=main+debug, handler_tpm+debug
+      - TPM2TOOLS_AUTOFLUSH=yes
+      - NO_OF_RUNS=1
+    build:
+      context: ./
+      dockerfile: docker_files/hpc-host.docker
+    devices:
+      - /dev/bus/usb:/dev/bus/usb
+    volumes:
+      - ./shared:/tmp/shared

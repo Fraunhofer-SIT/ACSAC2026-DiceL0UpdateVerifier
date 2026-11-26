@@ -1,0 +1,38 @@
+services:
+  hpc:
+    container_name: l0-update-hpc-host
+    networks:
+      l0-update-spi-nw:
+        ipv4_address: 10.0.0.10
+    environment:
+      - TPM2TOOLS_TCTI=swtpm:host=10.0.0.20,port=2321
+      - TSS2_LOG=main+debug, handler_tpm+debug
+      - TPM2TOOLS_AUTOFLUSH=yes
+      - NO_OF_RUNS=1
+    build:
+      context: ./
+      dockerfile: docker_files/hpc-host.docker
+    volumes:
+      - ./shared:/tmp/shared
+    depends_on:
+      - swtpm
+
+  swtpm:
+    container_name: l0-update-swtpm
+    networks:
+      l0-update-spi-nw:
+        ipv4_address: 10.0.0.20
+    build:
+      context: ./
+      dockerfile: docker_files/swtpm.docker
+    expose:
+      - "2321"
+      - "2322"
+
+networks:
+  l0-update-spi-nw:
+    name: l0-update-spi-nw
+    ipam:
+      driver: default
+      config:
+        - subnet: "10.0.0.0/24"

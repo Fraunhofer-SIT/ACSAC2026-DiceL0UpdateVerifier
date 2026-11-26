@@ -1,0 +1,192 @@
+diff --git a/lib/tpm2.c b/lib/tpm2.c
+index 93b2322d..093f40bb 100644
+--- a/lib/tpm2.c
++++ b/lib/tpm2.c
+@@ -5304,11 +5304,12 @@ tool_rc tpm2_makecredential(ESYS_CONTEXT *ectx, ESYS_TR handle,
+ 
+ tool_rc tpm2_verifysignature(ESYS_CONTEXT *ectx, ESYS_TR key_handle,
+         const TPM2B_DIGEST *digest, const TPMT_SIGNATURE *signature,
+-        TPMT_TK_VERIFIED **validation) {
++        TPMT_TK_VERIFIED **validation, ESYS_TR session_handle_1,
++        ESYS_TR session_handle_2, ESYS_TR session_handle_3) {
+ 
+     TSS2_RC rval = Esys_VerifySignature(ectx,
+-            key_handle, ESYS_TR_NONE, ESYS_TR_NONE,
+-            ESYS_TR_NONE, digest, signature, validation);
++            key_handle, session_handle_1, session_handle_2,
++            session_handle_3, digest, signature, validation);
+     if (rval != TPM2_RC_SUCCESS) {
+         LOG_PERR(Esys_VerifySignature, rval);
+         return tool_rc_from_tpm(rval);
+diff --git a/lib/tpm2.h b/lib/tpm2.h
+index 52a89564..f2a31fe7 100644
+--- a/lib/tpm2.h
++++ b/lib/tpm2.h
+@@ -452,7 +452,8 @@ tool_rc tpm2_makecredential(ESYS_CONTEXT *ectx, ESYS_TR handle,
+ 
+ tool_rc tpm2_verifysignature(ESYS_CONTEXT *ectx, ESYS_TR key_handle,
+         const TPM2B_DIGEST *digest, const TPMT_SIGNATURE *signature,
+-        TPMT_TK_VERIFIED **validation);
++        TPMT_TK_VERIFIED **validation, ESYS_TR session_handle_1,
++        ESYS_TR session_handle_2, ESYS_TR session_handle_3);
+ 
+ tool_rc tpm2_readclock(ESYS_CONTEXT *ectx, TPMS_TIME_INFO **current_time);
+ 
+diff --git a/man/tss2_verifysignature.1.md b/man/tss2_verifysignature.1.md
+index 5d043894..275543dc 100644
+--- a/man/tss2_verifysignature.1.md
++++ b/man/tss2_verifysignature.1.md
+@@ -31,6 +31,12 @@ These are the available options:
+ 
+     The signature to be verified.
+ 
++  * **-S**, **\--session**=_FILE_:
++
++    The session created using **tpm2_startauthsession**. Multiple of these can
++    be specified. For example, you can have one session for auditing and another
++    for encryption of the parameters.
++
+ 
+ [common tss2 options](common/tss2-options.md)
+ 
+diff --git a/tools/tpm2_verifysignature.c b/tools/tpm2_verifysignature.c
+index a0f76077..e772c3f4 100644
+--- a/tools/tpm2_verifysignature.c
++++ b/tools/tpm2_verifysignature.c
+@@ -14,6 +14,8 @@
+ #include "tpm2_options.h"
+ 
+ typedef struct tpm2_verifysig_ctx tpm2_verifysig_ctx;
++#define MAX_AUX_SESSIONS 3
++#define MAX_SESSIONS 3
+ struct tpm2_verifysig_ctx {
+     union {
+         struct {
+@@ -36,12 +38,23 @@ struct tpm2_verifysig_ctx {
+     char *out_file_path;
+     const char *context_arg;
+     tpm2_loaded_object key_context_object;
++
++    /*
++     * Aux Sessions
++     */
++    uint8_t aux_session_cnt;
++    tpm2_session *aux_session[MAX_AUX_SESSIONS];
++    const char *aux_session_path[MAX_AUX_SESSIONS];
++    ESYS_TR aux_session_handle[MAX_AUX_SESSIONS];
+ };
+ 
+ static tpm2_verifysig_ctx ctx = {
+         .format = TPM2_ALG_ERROR,
+         .msg_hash = NULL,
+-        .halg = TPM2_ALG_SHA256
++        .halg = TPM2_ALG_SHA256,
++        .aux_session_handle[0] = ESYS_TR_NONE,
++        .aux_session_handle[1] = ESYS_TR_NONE,
++        .aux_session_handle[2] = ESYS_TR_NONE,
+ };
+ 
+ static tool_rc verify_signature(ESYS_CONTEXT *context) {
+@@ -50,7 +63,8 @@ static tool_rc verify_signature(ESYS_CONTEXT *context) {
+ 
+     tool_rc rc = tpm2_verifysignature(context,
+             ctx.key_context_object.tr_handle,
+-            ctx.msg_hash, &ctx.signature, &validation);
++            ctx.msg_hash, &ctx.signature, &validation,
++            ctx.aux_session_handle[0], ctx.aux_session_handle[1], ctx.aux_session_handle[2]);
+     if (rc != tool_rc_success) {
+         goto out;
+     }
+@@ -106,6 +120,16 @@ static tool_rc init(ESYS_CONTEXT *context) {
+ 
+     tool_rc rc = tool_rc_general_error;
+ 
++    /*
++     * Restore auxiliary sessions
++     */
++    rc = tpm2_util_aux_sessions_setup(context, ctx.aux_session_cnt,
++        ctx.aux_session_path, ctx.aux_session_handle, ctx.aux_session);
++    if (rc != tool_rc_success) {
++        return rc;
++    }
++
++
+     /* check flags for mismatches */
+     if (ctx.flags.digest && (ctx.flags.msg || ctx.flags.halg)) {
+         LOG_ERR("Cannot specify --digest (-d) and ( --msg (-m) or --halg (-g) )");
+@@ -237,6 +261,15 @@ static bool on_option(char key, char *value) {
+         ctx.out_file_path = value;
+         ctx.flags.ticket = 1;
+         break;
++    case 'S':
++        ctx.aux_session_path[ctx.aux_session_cnt] = value;
++        if (ctx.aux_session_cnt < MAX_AUX_SESSIONS) {
++            ctx.aux_session_cnt++;
++        } else {
++            LOG_ERR("Specify a max of 3 sessions");
++            return false;
++        }
++        break;
+         /* no default */
+     }
+ 
+@@ -246,6 +279,7 @@ static bool on_option(char key, char *value) {
+ static bool tpm2_tool_onstart(tpm2_options **opts) {
+ 
+     const struct option topts[] = {
++            { "session",        required_argument, NULL, 'S' },
+             { "digest",         required_argument, NULL, 'd' },
+             { "hash-algorithm", required_argument, NULL, 'g' },
+             { "message",        required_argument, NULL, 'm' },
+@@ -257,7 +291,7 @@ static bool tpm2_tool_onstart(tpm2_options **opts) {
+     };
+ 
+ 
+-    *opts = tpm2_options_new("g:m:d:f:s:t:c:", ARRAY_LEN(topts), topts,
++    *opts = tpm2_options_new("S:g:m:d:f:s:t:c:", ARRAY_LEN(topts), topts,
+             on_option, NULL, 0);
+ 
+     return *opts != NULL;
+@@ -282,6 +316,36 @@ static tool_rc tpm2_tool_onrun(ESYS_CONTEXT *context, tpm2_option_flags flags) {
+     return tool_rc_success;
+ }
+ 
++static tool_rc tpm2_tool_onstop(ESYS_CONTEXT *ectx) {
++
++    UNUSED(ectx);
++
++    /*
++     * 1. Free objects
++     */
++
++    /*
++     * 2. Close authorization sessions
++     */
++
++    /*
++     * 3. Close auxiliary sessions
++     */
++    tool_rc rc = tool_rc_success;
++    tool_rc tmp_rc = tool_rc_success;
++    size_t i = 0;
++    for(i = 0; i < ctx.aux_session_cnt; i++) {
++        if (ctx.aux_session_path[i]) {
++            tmp_rc = tpm2_session_close(&ctx.aux_session[i]);
++        }
++        if (tmp_rc != tool_rc_success) {
++            rc = tmp_rc;
++        }
++    }
++
++    return rc;
++}
++
+ static void tpm2_tool_onexit(void) {
+     if (ctx.msg_hash) {
+         free(ctx.msg_hash);
+@@ -289,4 +353,4 @@ static void tpm2_tool_onexit(void) {
+ }
+ 
+ // Register this tool with tpm2_tool.c
+-TPM2_TOOL_REGISTER("verifysignature", tpm2_tool_onstart, tpm2_tool_onrun, NULL, tpm2_tool_onexit)
++TPM2_TOOL_REGISTER("verifysignature", tpm2_tool_onstart, tpm2_tool_onrun, tpm2_tool_onstop, tpm2_tool_onexit)

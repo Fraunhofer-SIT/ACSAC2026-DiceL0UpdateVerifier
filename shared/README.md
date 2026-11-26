@@ -1,0 +1,1 @@
+This is a shared folder between host and docker container to store the logs.

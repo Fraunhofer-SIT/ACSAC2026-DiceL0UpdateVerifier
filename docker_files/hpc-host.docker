@@ -1,0 +1,75 @@
+# Docker file for HPC with TPM
+FROM ubuntu:focal
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install dependencies
+RUN apt update && \
+    apt install -y \
+	autoconf-archive \
+	libcmocka0 \
+	libcmocka-dev \
+	procps \
+	iproute2 \
+	build-essential \
+	git \
+	pkg-config \
+	gcc \
+	libtool \
+	automake \
+	libssl-dev \
+	uthash-dev \
+	autoconf \
+	doxygen \
+	libjson-c-dev \
+	libini-config-dev \
+	libcurl4-openssl-dev \
+	uuid-dev \
+	libltdl-dev \
+	libusb-1.0-0-dev \
+	libftdi-dev \
+	ncat \
+	xxd \
+	expect \
+	jq
+
+# For debug
+RUN apt update && \
+    apt install -y \
+    iputils-ping \
+    vim \
+    strace \
+    cgdb \
+    libtool-bin \
+    bc
+
+# Build TSS
+RUN git -C /tmp clone --depth=1 --branch 4.1.0 https://github.com/tpm2-software/tpm2-tss.git \
+    && cd /tmp/tpm2-tss \
+    && ./bootstrap \
+    && ./configure \
+    && make -j$(nproc) \
+    && make install \
+    && ldconfig
+
+# Resource Manager
+RUN apt install -y dbus tpm2-abrmd libtss2-tcti-tabrmd0 systemd
+
+ADD ../tpm2-tools/ /tmp/tpm2-tools/
+# Build Tools
+RUN cd /tmp/tpm2-tools \
+    && ./bootstrap \
+    && ./configure \
+    && make -j$(nproc) \
+    && make install
+
+RUN apt install -y bsdmainutils
+
+WORKDIR /home
+# Link code inside container
+ADD ../src/ ./
+
+RUN chmod +x runtime-measurement.sh
+RUN chmod +x policy-and-verification-poc.sh
+
+ENTRYPOINT ["sleep", "infinity"]
